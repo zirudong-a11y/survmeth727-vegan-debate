@@ -1,0 +1,19 @@
+"k","topic","top_words","distinctive_words","npmi"
+5,1,"not, people, animal, no, human, product, meat, world, post, bad","people, ai, leather, not, movement, animal, wear, leftist, anti, god",0.380317686615689
+5,2,"eat, diet, food, not, plant, protein, meat, base, health, healthy","diet, supplement, health, protein, b12, healthy, iron, vitamin, plant, food",0.392651158859562
+5,3,"animal, not, human, kill, no, dog, eat, life, cat, suffer","animal, kill, human, dog, cat, suffer, farm, pet, not, cow",0.362038737345733
+5,4,"not, eat, people, meat, animal, food, time, no, vegetarian, friend","eat, friend, not, vegetarian, people, family, meat, time, watch, kid",0.393371488974606
+5,5,"milk, tofu, food, cheese, cook, taste, recipe, bean, option, not","tofu, milk, cheese, recipe, taste, bean, cook, add, sauce, rice",0.360404585681108
+6,1,"not, product, buy, option, food, restaurant, no, time, company, leather","restaurant, buy, company, leather, product, option, money, label, wear, sell",0.312247660610807
+6,2,"animal, not, human, kill, eat, dog, cat, meat, no, life","animal, dog, cat, kill, human, farm, pet, cow, wild, breed",0.357837850549942
+6,3,"not, eat, people, meat, animal, food, time, vegetarian, no, friend","eat, friend, vegetarian, family, not, meat, people, watch, kid, time",0.393371488974606
+6,4,"people, not, animal, human, no, meat, argument, world, moral, bad","people, not, animal, ai, movement, human, argument, society, moral, anti",0.384574470172232
+6,5,"milk, tofu, cheese, cook, taste, food, protein, bean, recipe, eat","tofu, milk, cheese, recipe, bean, taste, cook, soy, add, rice",0.387377756263557
+6,6,"eat, diet, food, not, plant, protein, base, health, meat, healthy","diet, supplement, b12, health, iron, healthy, vitamin, protein, doctor, weight",0.392651158859562
+7,1,"eat, diet, food, not, plant, meat, protein, base, health, healthy","diet, supplement, b12, health, healthy, iron, vitamin, protein, doctor, plant",0.392651158859562
+7,2,"people, not, ai, post, animal, video, lot, world, support, no","ai, leftist, capitalism, people, video, ban, political, government, game, activist",0.306212373933324
+7,3,"animal, not, people, human, eat, no, meat, life, suffer, moral","animal, not, human, people, moral, argument, suffer, harm, exploitation, wrong",0.395463254009508
+7,4,"eat, not, people, meat, time, food, friend, vegetarian, animal, no","friend, family, eat, vegetarian, kid, people, date, meat, watch, partner",0.393371488974607
+7,5,"animal, not, dog, cat, kill, human, farm, no, meat, live","dog, cat, animal, pet, kill, farm, breed, fee, wild, hunt",0.352409810856417
+7,6,"not, product, buy, food, option, restaurant, no, leather, base, time","buy, restaurant, product, option, leather, company, label, item, wear, menu",0.333261515318755
+7,7,"tofu, milk, cook, cheese, taste, protein, bean, eat, recipe, meal","tofu, milk, recipe, cheese, bean, taste, soy, cook, rice, sauce",0.407101648441351

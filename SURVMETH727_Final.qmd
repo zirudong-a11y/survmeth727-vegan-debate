@@ -1,0 +1,1005 @@
+---
+title: "Are Opposing Communities Talking About the Same Issues?"
+author: "Ziru Dong"
+date: 2026-12-14
+date-format: "MMMM D, YYYY"
+format:
+  pdf:
+    documentclass: article
+    pdf-engine: xelatex
+    mainfont: "Times New Roman"
+    fontsize: 12pt
+    geometry: margin=1in
+    indent: true
+    colorlinks: true
+    linkcolor: NavyBlue
+    urlcolor: NavyBlue
+    latex-auto-install: false
+    fig-pos: H
+    fig-cap-location: top
+params:
+  rebuild: false
+execute:
+  echo: false
+  message: false
+citeproc: true
+link-citations: true
+csl: apa.csl
+---
+
+```{r setup}
+#| include: false
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+```
+
+## Introduction
+
+Researchers who use online platforms to study public opinion must decide which conversations to observe [@tufekci]. On Reddit, discussions of the same topic can unfold in separate communities known as *subreddits*. A researcher studying veganism could start with r/vegan or r/AntiVegan, two communities on opposite sides of the debate. If the researcher followed only r/vegan, would the issues that seemed most important there also receive the most attention in r/AntiVegan?
+
+One way to compare groups within a public debate is to ask which problems each group emphasizes [@bruggemann]. When people do address the same question, their answers and reasons offer a second point of comparison. @misra, for example, grouped statements from online debates by the claims they expressed, even when people used different words.
+
+The study first asks which topics and specific issues the two subreddits share. For questions that arise in both communities, it then compares the answers individual authors give and the reasons they offer.
+
+## Methods
+
+### Data and Preparation
+
+Reddit offered two communities discussing veganism from different perspectives, and the Arctic Shift API made their archived posts and comments accessible [@arctic]. I chose November 1, 2025, through October 31, 2026 (UTC), because I could retrieve data for both communities across those 12 full months. Deduplication by subreddit and record ID yielded 27,153 posts and 702,763 comments (Table 1). Of the comments, 698,959 matched a post from the study period. Removing empty or deleted text, URLs, and identifiable automated notices left 663,717 usable comments. Each thread combined a post’s title, available body, and linked comments.
+
+For topic modeling, words were lowercased and reduced to their base forms. Subreddit names and common words were removed. Negations such as *not* and *never* were retained. Filtering continued until every retained term appeared in at least five threads and every thread contained at least four retained tokens. The resulting corpus contained 20,593 threads.
+
+```{=latex}
+\begingroup
+\linespread{1}\fontsize{10.5}{14}\selectfont
+```
+
+```{r sample-flow}
+flow <- read.csv("results/sample_flow.csv")
+counts <- t(as.matrix(flow[, c("posts", "archived_comments", "modeled_threads")]))
+sample_table <- data.frame(
+  Stage = c("Archived posts", "Archived comments", "Threads retained for LDA"),
+  vegan = counts[, match("vegan", flow$subreddit)],
+  antivegan = counts[, match("antivegan", flow$subreddit)],
+  Total = rowSums(counts)
+)
+knitr::kable(sample_table, col.names = c("Sample", "r/vegan", "r/AntiVegan", "Total"),
+             caption = "Archived Records and Threads Retained for Topic Modeling",
+             row.names = FALSE, booktabs = TRUE, format.args = list(big.mark = ","))
+```
+
+```{=latex}
+\endgroup
+```
+
+```{r collect-reddit}
+#| eval: false
+#| include: false
+# Retrieve monthly posts and comments from Arctic Shift.
+fetch_window <- function(subreddit, type, start, end) {
+  fields <- c("id", "subreddit", "created_utc",
+              switch(type, posts = c("title", "selftext", "num_comments"),
+                     comments = c("body", "link_id", "parent_id")))
+  Sys.sleep(2)
+  response <- httr2::request(paste0("https://arctic-shift.photon-reddit.com/api/", type, "/search")) |>
+    httr2::req_url_query(subreddit = subreddit, after = start - 1, before = end,
+                         sort = "asc", limit = 100L, fields = paste(fields, collapse = ",")) |>
+    httr2::req_user_agent("SURVMETH727 course project") |>
+    httr2::req_perform()
+  page <- bind_rows(tibble(id = character(), created_utc = double()),
+                    httr2::resp_body_json(response, simplifyVector = TRUE)$data)
+
+  # Split a full page into smaller time windows.
+  if (nrow(page) == 100L && end - start > 1) {
+    midpoint <- floor((start + end) / 2)
+    return(bind_rows(fetch_window(subreddit, type, start, midpoint),
+                     fetch_window(subreddit, type, midpoint, end)))
+  }
+  filter(page, created_utc >= start, created_utc < end)
+}
+
+months <- seq(as.Date("2025-11-01"), as.Date("2026-11-01"), by = "month")
+boundaries <- as.numeric(as.POSIXct(months, tz = "UTC"))
+dir.create("reddit_download", showWarnings = FALSE)
+for (subreddit in c("vegan", "AntiVegan")) {
+  for (type in c("posts", "comments")) {
+    for (i in seq_len(length(months) - 1L)) {
+      records <- fetch_window(subreddit, type, boundaries[i], boundaries[i + 1L]) |>
+        distinct(id, .keep_all = TRUE)
+      filename <- paste0(subreddit, "_", type, "_", months[i], ".rds")
+      saveRDS(records, file.path("reddit_download", filename))
+    }
+  }
+}
+```
+
+```{r locate-archive-files}
+#| eval: !expr params$rebuild
+#| include: false
+# List monthly archives and the October comment supplements.
+data_dir <- "reddit_raw_202511_202610"
+stringi::stri_locale_set("en_US")
+
+months <- format(seq(as.Date("2025-11-01"), as.Date("2026-10-01"), by = "month"))
+archive_index <- expand.grid(subreddit = c("vegan", "AntiVegan"),
+                       type = c("posts", "comments"), month = months)
+paths <- file.path(data_dir, with(archive_index, paste0(subreddit, "_", type, "_", month, ".rds")))
+daily <- list.files(file.path(data_dir, "vegan_comments_2026-10_daily"),
+                    pattern = "^2026-10-[0-9]{2}[.]rds$", full.names = TRUE)
+```
+
+```{r read-posts-and-comments}
+#| eval: !expr params$rebuild
+#| include: false
+begin <- as.numeric(as.POSIXct("2025-11-01", tz = "UTC"))
+end <- as.numeric(as.POSIXct("2026-11-01", tz = "UTC"))
+
+posts <- bind_rows(lapply(paths[archive_index$type == "posts"], readRDS)) |>
+  mutate(subreddit = tolower(subreddit), post_id = sub("^t3_", "", id)) |>
+  distinct(subreddit, post_id, .keep_all = TRUE) |>
+  filter(created_utc >= begin, created_utc < end)
+
+comments <- bind_rows(lapply(c(paths[archive_index$type == "comments"], daily), readRDS)) |>
+  mutate(subreddit = tolower(subreddit), comment_id = sub("^t1_", "", id),
+         post_id = sub("^t3_", "", link_id)) |>
+  distinct(subreddit, comment_id, .keep_all = TRUE) |>
+  filter(created_utc >= begin, created_utc < end)
+```
+
+```{r clean-and-link-comments}
+#| eval: !expr params$rebuild
+#| include: false
+# Link comments to posts and remove boilerplate.
+clean_text <- function(x) {
+  x <- coalesce(as.character(x), "")
+  x[tolower(trimws(x)) %in% c("[deleted]", "[removed]", "[removed by reddit]")] <- ""
+  x |>
+    stringr::str_replace_all("\\[([^\\]]+)\\]\\([^)]*\\)", "\\1") |>
+    stringr::str_remove_all("(?i)(https?://|www\\.)[^\\s<>]+") |>
+    stringr::str_replace_all("[‘’]", "'") |>
+    stringr::str_replace_all("&amp;", " and ") |>
+    stringr::str_replace_all("&(?:gt|lt|quot|nbsp);", " ") |>
+    stringr::str_squish()
+}
+
+linked_comments <- semi_join(comments, posts, by = c("subreddit", "post_id"), na_matches = "never")
+usable_comments <- linked_comments |>
+  mutate(text = clean_text(body)) |>
+  filter(text != "", !stringr::str_detect(text, stringr::regex(
+    "i am a bot.{0,30}this action was performed automatically", ignore_case = TRUE)))
+```
+
+```{r assemble-threads}
+#| eval: !expr params$rebuild
+#| include: false
+# Combine each post and its comments into one document.
+raw_segments <- bind_rows(
+  posts |> transmute(subreddit, post_id, type = "title", id = post_id, text = clean_text(title)),
+  posts |> transmute(subreddit, post_id, type = "post", id = post_id, text = clean_text(selftext)),
+  usable_comments |> transmute(subreddit, post_id, type = "comment", id = comment_id, text)
+) |>
+  mutate(document = paste(subreddit, post_id, sep = ":"), segment_id = paste(type, id, sep = ":")) |>
+  filter(text != "")
+
+threads <- posts |>
+  transmute(document = paste(subreddit, post_id, sep = ":"), post_id, subreddit, title = clean_text(title)) |>
+  left_join(raw_segments |> summarise(text = paste(text, collapse = "\n"), .by = document), by = "document") |>
+  mutate(text = coalesce(text, ""))
+```
+
+```{r count-words-by-thread}
+#| eval: !expr params$rebuild
+#| include: false
+# Lemmatize words and retain negation terms.
+lemma_table <- as.data.frame(lexicon::hash_lemmas)
+lemma <- function(x) coalesce(lemma_table$lemma[match(x, lemma_table$token)], x)
+
+basic_stops <- setdiff(tidytext::stop_words$word, c("no", "not", "nor", "never", "without"))
+background_stops <- c("reddit", "subreddit", "vegan", "veganism", "antivegan")
+stop_set <- unique(c(basic_stops, lemma(basic_stops), background_stops, lemma(background_stops)))
+
+thread_batches <- split(seq_len(nrow(threads)), ceiling(seq_len(nrow(threads)) / 200))
+word_counts <- bind_rows(lapply(thread_batches, function(rows) {
+  threads[rows, ] |>
+    dplyr::select(document, text) |>
+    mutate(text = stringr::str_replace_all(text,
+      stringr::regex("\\banti[- ]?vegan(?:s|ism)?\\b", ignore_case = TRUE), "antivegan")) |>
+    tidytext::unnest_tokens(word, text) |>
+    mutate(word = lemma(word)) |>
+    filter(stringr::str_detect(word, "^[a-z][a-z0-9']+$"), !word %in% stop_set) |>
+    count(document, word, name = "n")
+})) |> arrange(document, word)
+```
+
+```{r build-document-term-matrix}
+#| eval: !expr params$rebuild
+#| include: false
+# Retain terms in at least five threads and threads with at least four tokens.
+min_tokens <- 4L
+min_df <- 5L
+model_word_counts <- word_counts
+repeat {
+  previous_n <- nrow(model_word_counts)
+  keep_docs <- model_word_counts |> summarise(tokens = sum(n), .by = document) |> filter(tokens >= min_tokens)
+  model_word_counts <- semi_join(model_word_counts, keep_docs, by = "document")
+  keep_words <- model_word_counts |> count(word) |> filter(n >= min_df)
+  model_word_counts <- semi_join(model_word_counts, keep_words, by = "word")
+  if (nrow(model_word_counts) == previous_n) break
+}
+model_word_counts <- arrange(model_word_counts, document, word)
+dtm <- tidytext::cast_dtm(model_word_counts, document, word, n)
+dim(dtm)
+```
+
+```{r count-sample-at-each-stage}
+#| eval: !expr params$rebuild
+#| include: false
+sample_counts <- count(posts, subreddit, name = "posts") |>
+  left_join(count(comments, subreddit, name = "archived_comments"), by = "subreddit") |>
+  left_join(count(linked_comments, subreddit, name = "linked_comments"), by = "subreddit") |>
+  left_join(count(usable_comments, subreddit, name = "usable_comments"), by = "subreddit") |>
+  left_join(threads |> filter(document %in% rownames(dtm)) |>
+              count(subreddit, name = "modeled_threads"), by = "subreddit")
+
+sample_counts <- arrange(sample_counts, desc(modeled_threads))
+sample_counts
+```
+
+### Which topics and issues do the two subreddits share?
+
+#### Selecting the number of topics.
+
+A pooled latent Dirichlet allocation (LDA) model gave both subreddits the same set of topics [@blei]. The two panels of @fig-models compare models with one to ten topics using each topic’s ten most probable words. Mean normalized pointwise mutual information (NPMI) measures how often those words appear together relative to their individual frequencies. Topic diversity is the proportion of distinct words across those lists.
+
+```{r fig-models}
+#| fig-cap: "Topic Coherence and Diversity Across Candidate Models"
+#| fig-width: 6.4
+#| fig-height: 1.85
+#| fig-pos: "H"
+screen <- read.csv("results/k_screen.csv") |>
+  pivot_longer(c(mean_npmi, topic_diversity), names_to = "measure", values_to = "score") |>
+  mutate(measure = factor(measure, levels = c("mean_npmi", "topic_diversity"),
+                          labels = c("Mean NPMI", "Topic diversity")))
+ggplot(screen, aes(k, score)) +
+  geom_vline(xintercept = 7, colour = "grey65", linetype = "dashed", linewidth = .4) +
+  geom_line(colour = "#344E78", linewidth = .55) +
+  geom_point(colour = "#344E78", size = 1.8) +
+  geom_point(data = filter(screen, k == 7), shape = 21, fill = "white",
+             colour = "#344E78", size = 3.1, stroke = 1.1) +
+  facet_wrap(~measure, scales = "free_y") +
+  scale_x_continuous(breaks = 1:10) +
+  labs(x = "Number of topics (K)", y = NULL) +
+  theme_minimal(base_size = 10) +
+  theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(),
+        strip.text = element_text(face = "bold"), panel.spacing = grid::unit(1.4, "lines"))
+```
+
+Both measures generally favored fewer topics and peaked at $K=1$ (mean NPMI = .408, diversity = 1.00). With only one list, all ten words are distinct by construction, and a single topic gives every thread the same topic weight. To distinguish several recurring discussions while keeping the categories interpretable, I compared $K=5$, $6$, and $7$ using relevance-ranked words [@sievert] and the titles of high-weight threads [@grimmer]. @tbl-word-topics tracks the same words across the three models. Each cell gives the topic in which those words had the highest estimated probability.
+
+```{r topic-model-summaries}
+#| eval: !expr params$rebuild
+#| include: false
+# Summarize topic coherence, diversity, keywords, and example threads.
+describe_fit <- function(fit, dtm, threads, n_words = 10L) {
+  posterior <- topicmodels::posterior(fit)
+  beta <- posterior$terms
+  gamma <- posterior$topics
+  k <- nrow(beta)
+  word_prob <- slam::col_sums(dtm) / sum(dtm$v)
+  term_order <- function(scores) order(-scores, colnames(beta), method = "radix")
+  top <- lapply(seq_len(k), function(i) colnames(beta)[head(term_order(beta[i, ]), n_words)])
+  vocabulary <- unique(unlist(top))
+  binary <- dtm[, vocabulary]
+  binary$v[] <- 1
+  counts <- as.matrix(slam::crossprod_simple_triplet_matrix(binary))
+  dimnames(counts) <- list(vocabulary, vocabulary)
+  marginal <- diag(counts) / nrow(dtm)
+  coherence <- function(words) {
+    pairs <- combn(words, 2L)
+    joint <- counts[cbind(match(pairs[1, ], vocabulary), match(pairs[2, ], vocabulary))] / nrow(dtm)
+    score <- rep(-1, length(joint))
+    valid <- joint > 0 & joint < 1
+    expected <- marginal[pairs[1, ]] * marginal[pairs[2, ]]
+    score[valid] <- log(joint[valid] / expected[valid]) / -log(joint[valid])
+    score[joint == 1] <- 0
+    mean(score)
+  }
+  keywords <- bind_rows(lapply(seq_len(k), function(i) {
+    relevance <- log(beta[i, ]) - 0.6 * log(word_prob[colnames(beta)])
+    tibble(k = k, topic = i, top_words = paste(top[[i]], collapse = ", "),
+           distinctive_words = paste(head(colnames(beta)[term_order(relevance)], 10L), collapse = ", "),
+           npmi = coherence(top[[i]]))
+  }))
+  examples <- bind_rows(lapply(seq_len(k), function(i) {
+    tibble(document = rownames(gamma), weight = unname(gamma[, i])) |>
+      inner_join(select(threads, document, subreddit, title), by = "document") |>
+      arrange(desc(weight), document) |>
+      slice_head(n = 2L, by = subreddit) |>
+      mutate(k = k, topic = i, .before = 1)
+  }))
+  # Follow the same illustrative words across candidate models.
+  terms <- c("suffer", "harm", "exploitation", "moral", "argument",
+             "dog", "cat", "pet", "political", "leftist", "ai",
+             "leather", "wear", "buy", "restaurant")
+  term_topics <- tibble(k = k, term = terms,
+                       topic = max.col(t(beta[, terms]), ties.method = "first"))
+  list(metrics = tibble(k = k, mean_npmi = mean(keywords$npmi),
+                        topic_diversity = length(vocabulary) / (n_words * k)),
+       keywords = keywords, examples = examples, term_topics = term_topics)
+}
+```
+
+```{r compare-lda-models}
+#| eval: !expr params$rebuild
+#| include: false
+# Fit the five-, six-, and seven-topic models.
+fit_topic_model <- function(k) {
+  controls <- list(seed = 727L, burnin = 200L, iter = 500L, alpha = 50/k, delta = 0.1)
+  topicmodels::LDA(dtm, k = k, method = "Gibbs", control = controls)
+}
+
+candidates <- 5:7
+diagnostics <- vector("list", length(candidates))
+for (i in seq_along(candidates)) {
+  model <- fit_topic_model(candidates[i])
+  diagnostics[[i]] <- describe_fit(model, dtm, threads)
+}
+for (table in c("metrics", "keywords", "examples", "term_topics")) {
+  write.csv(bind_rows(lapply(diagnostics, "[[", table)), paste0("results/k_", table, ".csv"),
+            row.names = FALSE)
+}
+```
+
+```{=latex}
+\begingroup
+\linespread{1}\fontsize{10}{13}\selectfont
+\setlength{\tabcolsep}{3pt}
+\setlength{\LTleft}{0pt}
+```
+
+```{r tbl-word-topics}
+#| tbl-cap: "Topic Assignments for Selected Words Across Three Candidate Models"
+#| tbl-colwidths: [26, 24, 25, 25]
+# Name the topics identified in the keyword and thread review.
+topic_names <- c(
+  "5-1" = "Debate and products", "5-3" = "Animals and ethics",
+  "5-5" = "Food and cooking",
+  "6-1" = "Consumer choices", "6-2" = "Pets and animal harm",
+  "6-4" = "Ethics and politics",
+  "7-2" = "Online and social issues", "7-3" = "Animal ethics",
+  "7-5" = "Pets and wildlife", "7-6" = "Consumer choices"
+)
+
+# Group words that share the same sequence of topics in all three models.
+word_topics <- read.csv("results/k_term_topics.csv") |>
+  mutate(label = paste0(topic, ". ", topic_names[paste(k, topic, sep = "-")])) |>
+  select(term, k, label) |>
+  pivot_wider(names_from = k, values_from = label, names_prefix = "k") |>
+  summarise(Words = paste(term, collapse = ", "), .by = c(k5, k6, k7)) |>
+  arrange(desc(k7), k5) |>
+  select(Words, k5, k6, k7)
+knitr::kable(word_topics, format = "pipe",
+             col.names = c("Illustrative words", "Topic at K = 5", "Topic at K = 6", "Topic at K = 7"))
+```
+
+```{=latex}
+\endgroup
+```
+
+With five topics, *dog* and *cat* clustered with *harm* and *moral*, while *leather* and *buy* fell into separate topics. With six, *leather* and *buy* came together under consumer choices, but *moral* grouped with *political* and *harm* stayed with pets. With seven, *harm* and *moral* clustered together, while discussions of pets and politics were distinguishable from both. These distinctions favored $K=7$ for comparing what each community discussed.
+
+```{r compare-topic-weights}
+#| eval: !expr params$rebuild
+#| include: false
+# Use the final seven-topic fit to estimate mean topic weights.
+gamma <- topicmodels::posterior(model)$topics
+topic_weights <- tibble::as_tibble(gamma, rownames = "document") |>
+  pivot_longer(-document, names_to = "topic", names_transform = list(topic = as.integer),
+               values_to = "weight") |>
+  inner_join(select(threads, document, subreddit, post_id), by = "document")
+
+labels <- c("Nutrition and health", "Online discussion and social issues", "Animal ethics",
+            "Dietary change and relationships", "Pets and wildlife", "Consumer choices and products",
+            "Cooking, ingredients and taste")
+topics <- topic_weights |> summarise(mean_pct = 100 * mean(weight), .by = c(subreddit, topic)) |>
+  mutate(label = labels[topic]) |> arrange(subreddit, desc(mean_pct))
+write.csv(topics, "results/topics.csv", row.names = FALSE)
+top_three <- topics |> slice_head(n = 3, by = subreddit)
+```
+
+```{r select-threads-in-the-shared-topic}
+#| eval: !expr params$rebuild
+#| include: false
+# Identify the overlap between the two top-three lists.
+shared_topics <- top_three |>
+  count(topic, name = "communities") |>
+  filter(communities == 2)
+dominant <- topic_weights |> arrange(document, desc(weight), topic) |> distinct(document, .keep_all = TRUE)
+focal <- semi_join(dominant, shared_topics, by = "topic")
+flow <- sample_counts |>
+  left_join(count(focal, subreddit, name = "focal_threads"), by = "subreddit")
+write.csv(flow, "results/sample_flow.csv", row.names = FALSE)
+```
+
+#### Comparing bigrams within a shared topic.
+
+Topics were ranked by their mean thread weight within each subreddit. The overlap between the two top-three lists guided closer reading [@nelson]. Analysis focused on threads in which the shared topic had the highest weight. A *bigram* pairs adjacent words within a sentence. The single word *animal* gives less context than *animal rights* or *animal agriculture*. Bigrams containing two content words and appearing in at least five focal threads were ranked by term frequency–inverse document frequency (TF–IDF), using term frequencies within each subreddit and document frequencies across both. The two top-50 lists were combined to compare the percentage of threads in each community that mentioned each bigram.
+
+```{r extract-bigrams}
+#| eval: !expr params$rebuild
+#| include: false
+count_phrase_mentions <- function(part, stops, fillers) {
+  sentences <- tokenizers::tokenize_sentences(part$text, lowercase = FALSE)
+  owners <- rep(seq_len(nrow(part)), lengths(sentences))
+  grams <- tokenizers::tokenize_ngrams(unlist(sentences, use.names = FALSE), n = 2L, n_min = 2L,
+                                       lowercase = TRUE, stopwords = character())
+  words <- unlist(grams, use.names = FALSE)
+  vocab <- unique(words[!is.na(words)])
+  components <- strsplit(vocab, " ", fixed = TRUE)
+  keep <- lengths(components) == 2L &
+    vapply(components, function(x) all(!x %in% stops), logical(1)) &
+    grepl("^[a-z' ]+$", vocab) & !vocab %in% fillers
+  owner <- owners[rep(seq_along(grams), lengths(grams))]
+  tibble(subreddit = part$subreddit[owner], document = part$document[owner], phrase = words) |>
+    filter(phrase %in% vocab[keep]) |>
+    count(subreddit, document, phrase, name = "occurrences") |>
+    summarise(occurrences = sum(occurrences), mentions = n(), .by = c(subreddit, phrase))
+}
+```
+
+```{r count-bigrams}
+#| eval: !expr params$rebuild
+#| include: false
+# Count occurrences and distinct threads mentioning each phrase.
+segments <- semi_join(raw_segments, focal, by = "document") |> arrange(document, segment_id)
+stops <- setdiff(tidytext::stop_words$word, c("no", "not", "nor", "never", "without"))
+fillers <- c("don't know", "i don't", "i think", "i mean", "you know", "non vegan")
+doc_index <- match(segments$document, unique(segments$document))
+phrase_batches <- split(seq_len(nrow(segments)), ceiling(doc_index / 30))
+counts <- bind_rows(lapply(phrase_batches, function(rows) {
+  count_phrase_mentions(segments[rows, ], stops, fillers)
+})) |>
+  summarise(occurrences = sum(occurrences), mentions = sum(mentions), .by = c(subreddit, phrase))
+```
+
+```{r rank-phrases-by-tfidf}
+#| eval: !expr params$rebuild
+#| include: false
+# Select the top 50 phrases per community.
+scores <- counts |>
+  mutate(tf = occurrences / sum(occurrences), .by = subreddit) |>
+  mutate(df = sum(mentions), .by = phrase) |>
+  filter(df >= 5L) |>
+  mutate(tf_idf = tf * (log((nrow(focal) + 1) / (df + 1)) + 1)) |>
+  arrange(subreddit, desc(tf_idf), phrase) |>
+  mutate(rank = row_number(), .by = subreddit)
+selected <- scores |> filter(rank <= 50L) |> distinct(phrase)
+```
+
+```{r calculate-phrase-percentages}
+#| eval: !expr params$rebuild
+#| include: false
+bigrams <- scores |> semi_join(selected, by = "phrase") |>
+  complete(phrase, subreddit = c("vegan", "antivegan"), fill = list(mentions = 0L)) |>
+  left_join(count(focal, subreddit, name = "threads"), by = "subreddit") |>
+  mutate(pct = 100 * mentions / threads) |>
+  select(phrase, subreddit, mentions, threads, pct, rank) |>
+  pivot_wider(names_from = subreddit, values_from = c(mentions, threads, pct, rank)) |>
+  arrange(phrase)
+write.csv(bigrams, "results/bigrams.csv", row.names = FALSE, na = "")
+```
+
+#### Coding posts and replies.
+
+Ten threads per subreddit were reserved for a pilot. I read five from each community to develop a shared nine-category codebook. I randomly sampled 50 of the remaining threads per subreddit, including each main post and up to five randomly selected direct replies. I used the OpenAI Responses API to generate draft issue labels, then reviewed every label against the original text and made corrections. A text could receive multiple labels (see the [Appendix](#sec-coding-records)).
+
+For each subreddit, I divided the number of posts raising an issue by the 50 posts sampled. For replies, I calculated a percentage for each thread. If one of four sampled replies raised an issue, that thread’s percentage was 25%. I averaged these percentages across threads with sampled replies in each subreddit, giving each thread equal weight.
+
+```{r sample-posts}
+#| eval: !expr params$rebuild
+#| include: false
+# Set aside pilot threads before sampling 50 main posts per community.
+pool <- arrange(focal, subreddit, post_id)
+set.seed(2782L, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
+pilot <- slice_sample(pool, n = 10L, by = subreddit)
+set.seed(7272026L)
+formal <- anti_join(pool, pilot, by = c("subreddit", "post_id")) |> slice_sample(n = 50L, by = subreddit)
+sampled <- bind_rows(mutate(slice_head(pilot, n = 5L, by = subreddit), sample = "pilot"),
+                     mutate(formal, sample = "formal"))
+```
+
+```{r sample-direct-replies}
+#| eval: !expr params$rebuild
+#| include: false
+# Sample up to five direct replies per thread.
+direct <- usable_comments |>
+  filter(parent_id == paste0("t3_", post_id)) |>
+  inner_join(select(sampled, subreddit, post_id, sample), by = c("subreddit", "post_id")) |>
+  arrange(subreddit, post_id, created_utc, comment_id)
+set.seed(72705L)
+replies <- direct |> group_by(subreddit, post_id) |> slice_sample(prop = 1) |>
+  slice_head(n = 5L) |> ungroup() |> filter(sample == "formal") |>
+  transmute(subreddit, post_id, source_type = "reply",
+            unit_id = paste(subreddit, "reply", comment_id, sep = ":"), source_text = body)
+```
+
+```{r assemble-coding-sample}
+#| eval: !expr params$rebuild
+#| include: false
+post_units <- select(formal, subreddit, post_id) |>
+  inner_join(posts, by = c("subreddit", "post_id")) |>
+  transmute(subreddit, post_id, source_type = "post", unit_id = paste(subreddit, "post", post_id, sep = ":"),
+            source_text = trimws(paste(if_else(clean_text(title) != "", title, ""),
+                                       if_else(clean_text(selftext) != "", selftext, ""), sep = "\n\n")))
+units <- bind_rows(post_units, replies)
+write.csv(select(units, -source_text), "results/sample_ids.csv", row.names = FALSE)
+```
+
+```{r attach-issue-codes}
+#| eval: !expr params$rebuild
+#| include: false
+codebook <- read.csv("coding/issue_codebook.csv")
+annotations <- read.csv("coding/post_labels.csv", colClasses = "character", na.strings = character())
+reviewed <- post_units |>
+  select(unit_id, subreddit, post_id, source_type) |>
+  left_join(select(annotations, unit_id, review_status, issue_codes), by = "unit_id")
+assigned <- reviewed |> filter(review_status == "reviewed") |>
+  select(unit_id, issue_code = issue_codes) |> separate_longer_delim(issue_code, delim = "|") |>
+  mutate(issue_code = trimws(issue_code)) |> filter(issue_code != "none") |> distinct()
+by_unit <- crossing(select(reviewed, -issue_codes), issue_code = codebook$issue_code) |>
+  left_join(mutate(assigned, present = TRUE), by = c("unit_id", "issue_code")) |>
+  mutate(present = coalesce(present, FALSE))
+```
+
+```{r summarize-issue-percentages}
+#| eval: !expr params$rebuild
+#| include: false
+# Summarize the coded main posts.
+issues <- by_unit |>
+  summarise(pct = 100 * mean(present), mentions = sum(present), texts = n(),
+            threads = n_distinct(post_id), .by = c(subreddit, source_type, issue_code))
+write.csv(issues, "results/post_issues.csv", row.names = FALSE)
+
+# Exclude posts with insufficient text.
+sensitivity <- by_unit |>
+  filter(review_status == "reviewed") |>
+  summarise(mentions = sum(present), posts = n(), pct = 100 * mean(present),
+            .by = c(subreddit, issue_code))
+write.csv(sensitivity, "results/post_sensitivity.csv", row.names = FALSE)
+```
+
+### Where do authors agree or disagree, and why?
+
+In a separate pilot, I used GPT to draft stance and argument labels for 40 comments, then reviewed a subset against the original comments. For the formal comparison, I used GPT to pair texts addressing the same question and summarize each author’s answer and stated reasons alongside supporting passages. Each pair contained two main posts or two direct replies, one per subreddit. I reviewed all six pairs and their summaries against the original texts before comparing the authors’ answers and reasons. The examples below are paraphrased.
+
+```{r pair-arguments}
+#| eval: !expr params$rebuild
+#| include: false
+# Pair authors who addressed the same question.
+arguments <- read.csv("coding/arguments.csv", na.strings = character(), colClasses = "character")
+paired <- arguments |>
+  select(unit_id, issue_code, matched_question, claim, reason, evidence_quote, reason_quote) |>
+  inner_join(units, by = "unit_id") |>
+  arrange(matched_question, subreddit)
+paired |> select(matched_question, subreddit, claim, reason)
+```
+
+## Results
+
+### Which topics and issues do the two subreddits share?
+
+Animal ethics was the only topic among the top three in both subreddits (@fig-topics), making it the focus of the phrase and coding analyses. Its mean weight in r/vegan was 15.15%, placing it third behind discussions of dietary change and relationships (16.18%) and of cooking, ingredients, and taste (15.33%). In r/AntiVegan, animal ethics ranked first (18.97%), followed by pets and wildlife (16.27%) and online discussion and social issues (15.86%).
+
+```{r prepare-topic-bars}
+#| eval: !expr params$rebuild
+#| include: false
+# Order the rows and use the same percentage scale on both sides.
+figure1_topics <- read.csv("results/topics.csv") |>
+  pivot_wider(names_from = subreddit, values_from = mean_pct) |>
+  mutate(mean_weight = (vegan + antivegan) / 2, label = sub(" and ", " & ", label, fixed = TRUE)) |>
+  arrange(desc(mean_weight), topic)
+scale_max <- 5 * ceiling(max(figure1_topics$vegan, figure1_topics$antivegan) / 5)
+ticks <- seq(0, scale_max, by = if (scale_max <= 25) 5 else 10)
+svg_width <- 1320
+left_origin <- 470
+right_origin <- 850
+bar_span <- 395
+bar_height <- 30
+row_height <- 61
+row_y <- 90 + row_height * (seq_len(nrow(figure1_topics)) - 1L)
+plot_top <- row_y[1] - row_height / 2
+plot_bottom <- tail(row_y, 1) + row_height / 2
+axis_y <- plot_bottom + 5
+svg_height <- ceiling(axis_y + 78)
+vegan_color <- "#007D72"
+anti_color <- "#A3422E"
+
+```
+
+```{r draw-original-topic-bars}
+#| eval: !expr params$rebuild
+#| include: false
+# Reproduce the topic chart from the writing sample.
+axis_svg <- vapply(ticks, function(tick) {
+  offset <- bar_span * tick / scale_max
+  x <- c(left_origin - offset, right_origin + offset)
+  paste0(
+    sprintf('<line class="figure1-grid" x1="%.2f" x2="%.2f" y1="%.2f" y2="%.2f"/>',
+      x, x, plot_top, axis_y),
+    sprintf('<text class="figure1-tick" x="%.2f" y="%.2f" text-anchor="middle">%d%%</text>',
+      x, axis_y + 28, tick),
+    collapse = ""
+  )
+}, character(1))
+
+topic_bar_svg <- vapply(seq_len(nrow(figure1_topics)), function(i) {
+  z <- figure1_topics[i, ]
+  y <- row_y[i]
+  left_width <- bar_span * z$vegan / scale_max
+  right_width <- bar_span * z$antivegan / scale_max
+  left_end <- left_origin - left_width
+  right_end <- right_origin + right_width
+  label_text <- sprintf(
+    '<text class="figure1-topic-name" x="660" y="%.2f" text-anchor="middle">%s</text>',
+    y + 8, htmltools::htmlEscape(z$label)
+  )
+  paste0(
+    sprintf('<rect class="figure1-bar" x="%.2f" y="%.2f" width="%.2f" height="%d" fill="%s"/>',
+      left_end, y - bar_height / 2, left_width, bar_height, vegan_color),
+    sprintf('<rect class="figure1-bar" x="%d" y="%.2f" width="%.2f" height="%d" fill="%s"/>',
+      right_origin, y - bar_height / 2, right_width, bar_height, anti_color),
+    sprintf('<text class="figure1-value" x="%.2f" y="%.2f">%.1f%%</text>', left_end + 10, y + 7, z$vegan),
+    sprintf('<text class="figure1-value" x="%.2f" y="%.2f" text-anchor="end">%.1f%%</text>',
+      right_end - 10, y + 7, z$antivegan),
+    label_text
+  )
+}, character(1))
+
+
+figure1_svg <- paste0(
+  '<svg xmlns="http://www.w3.org/2000/svg" role="img" ',
+  'aria-label="Mean LDA topic weights in r/vegan and r/AntiVegan" ',
+  sprintf('viewBox="0 0 %d %d" width="%d" height="%d">', svg_width, svg_height, svg_width, svg_height),
+  '<style>text{font-family:Arial,sans-serif}',
+  '.figure1-topline{font-size:35px;font-weight:700}',
+  '.figure1-grid{stroke:#E0E6E8;stroke-width:1.25}',
+  '.figure1-topic-name{font-size:23px;font-weight:400;fill:#19313B}',
+  '.figure1-value{font-size:19px;font-weight:700;fill:#FFF}',
+  '.figure1-tick{font-size:18px;fill:#43555E}',
+  '.figure1-axis-title{font-size:20px;fill:#273E47}</style>',
+  paste(axis_svg, collapse = ""),
+  paste(topic_bar_svg, collapse = ""),
+  sprintf('<text class="figure1-topline" x="%.2f" y="40" text-anchor="middle" fill="%s">r/vegan</text>',
+    left_origin - bar_span / 2, vegan_color),
+  sprintf('<text class="figure1-topline" x="%.2f" y="40" text-anchor="middle" fill="%s">r/AntiVegan</text>',
+    right_origin + bar_span / 2, anti_color),
+  sprintf('<text class="figure1-axis-title" x="660" y="%.2f" text-anchor="middle">Mean LDA topic weight</text>',
+    axis_y + 62),
+  '</svg>'
+)
+
+magick::image_read(charToRaw(figure1_svg), density = 220) |>
+  magick::image_background("white", flatten = TRUE) |>
+  magick::image_write(path = "results/topic_weights.png", format = "png24", depth = 8,
+                      defines = c("png:exclude-chunks" = "all"))
+```
+
+```{r fig-topics}
+#| fig-cap: "Mean Topic Weights in the Two Subreddits"
+#| fig-pos: "H"
+#| out-width: "93%"
+#| fig-align: center
+knitr::include_graphics("results/topic_weights.png")
+```
+
+Animal ethics had the highest weight in 2,421 r/vegan and 331 r/AntiVegan threads. @fig-bigrams shows the percentage of threads mentioning each of the 79 distinct phrases on the two top-50 lists. Both communities used “eating meat” and “animal rights.” “Animal exploitation” appeared in 31.0% of r/vegan threads and 3.9% of r/AntiVegan threads. “Emotional manipulation” showed the reverse pattern (0.5% in r/vegan and 3.3% in r/AntiVegan).
+
+```{r prepare-phrase-points}
+#| include: false
+bigrams <- read.csv("results/bigrams.csv")
+x_mid <- median(bigrams$pct_vegan)
+y_mid <- median(bigrams$pct_antivegan)
+points <- bigrams |>
+  mutate(average = (pct_vegan + pct_antivegan) / 2)
+# Label the two contrasting examples shown in the presentation.
+marked <- tibble::tribble(
+  ~phrase,                   ~label_x, ~label_y, ~colour,
+  "animal exploitation",        34,         8.5, "#007D72",
+  "emotional manipulation",       3.5,      16,   "#A3422E"
+)
+labels <- inner_join(marked, points, by = "phrase")
+```
+
+```{r fig-bigrams}
+#| fig-cap: "Phrase Mention Rates Within Animal Ethics Threads ([interactive figure](https://zirudong-a11y.github.io/vegan-ethics-figures/figure2_phrase_mentions_interactive.html))"
+#| fig-width: 6.45
+#| fig-height: 2.9
+#| fig-pos: "htbp"
+ggplot(points, aes(pct_vegan, pct_antivegan)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dotted", colour = "grey50") +
+  geom_vline(xintercept = x_mid, linetype = "dashed", colour = "grey75", linewidth = .35) +
+  geom_hline(yintercept = y_mid, linetype = "dashed", colour = "grey75", linewidth = .35) +
+  geom_point(aes(size = average), colour = "#8193A2", alpha = .7) +
+  geom_segment(data = labels, aes(xend = label_x, yend = label_y, colour = colour),
+               linewidth = .4) +
+  geom_point(data = labels, aes(colour = colour), size = 2.8) +
+  geom_text(data = labels, aes(x = label_x, y = label_y, label = phrase, colour = colour),
+            hjust = 0, vjust = -.15, size = 3.05, fontface = "bold") +
+  scale_colour_identity() +
+  scale_size_continuous(range = c(1.3, 3.7), guide = "none") +
+  scale_x_continuous(breaks = seq(0, 50, 10), labels = function(x) paste0(x, "%")) +
+  scale_y_continuous(breaks = seq(0, 30, 10), labels = function(x) paste0(x, "%")) +
+  coord_cartesian(xlim = c(-1, 51), ylim = c(-1, 30), expand = FALSE) +
+  labs(x = "r/vegan threads (%)", y = "r/AntiVegan threads (%)",
+       caption = expression(italic("Note.") ~ "Dashed lines mark median rates. The diagonal marks equal rates. Point size shows the mean rate.")) +
+  theme_minimal(base_size = 10, base_family = "serif") +
+  theme(panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "grey94"),
+        axis.title = element_text(size = 11, colour = "grey15"),
+        axis.title.x = element_text(margin = margin(t = 6)),
+        axis.title.y = element_text(margin = margin(r = 8)),
+        plot.caption = element_text(size = 8.7, hjust = 0, margin = margin(t = 8)),
+        plot.caption.position = "plot", plot.margin = margin(3, 6, 2, 3))
+```
+
+Advocacy and criticism was the most common issue in both coded samples (Table 3). It appeared in 17 of 50 r/vegan posts (34%) and 25 of 50 r/AntiVegan posts (50%). Authors discussed how to persuade others and whether it was fair to judge someone for what they eat. Averaged across threads, the percentages of sampled direct replies raising this issue were 28.5% in r/vegan and 38.7% in r/AntiVegan.
+
+```{r prepare-issue-table}
+#| include: false
+issue_names <- c(advocacy = "Advocacy and criticism", practical_options = "Practical options",
+  vegan_identity = "Who counts as vegan", veganism_scope = "Ethical scope of veganism",
+  ethical_obligation = "Ethical obligations and exceptions", human_animal_comparison = "Human–animal comparisons",
+  animal_treatment = "Treatment of animals", food_policy = "Food and animal industry policy",
+  other_ethics = "Other animal ethics issues")
+posts_table <- read.csv("results/post_issues.csv") |>
+  transmute(issue_code, subreddit, value = sprintf("%.0f%%", pct)) |>
+  pivot_wider(names_from = subreddit, values_from = value, names_prefix = "post_")
+reply_table <- read.csv("results/reply_issues.csv") |>
+  transmute(issue_code, subreddit, value = sprintf("%.1f%%", pct)) |>
+  pivot_wider(names_from = subreddit, values_from = value, names_prefix = "reply_")
+issue_table <- inner_join(posts_table, reply_table, by = "issue_code") |>
+  arrange(match(issue_code, names(issue_names))) |>
+  transmute(Issue = unname(issue_names[issue_code]), post_vegan, post_antivegan, reply_vegan, reply_antivegan)
+column_heads <- c("Issue", "r/vegan posts", "r/AntiVegan posts", "r/vegan replies", "r/AntiVegan replies")
+```
+
+```{=latex}
+\begin{table}[htbp]
+\caption{Percentages of Main Posts and Direct Replies Raising Each Issue (50 Posts per Subreddit)}
+\centering
+\begin{minipage}{\linewidth}
+\raggedright
+\linespread{1}\fontsize{9.6}{12}\selectfont
+\setlength{\tabcolsep}{3.2pt}
+```
+
+```{r issue-table}
+#| results: asis
+knitr::kable(issue_table, format = "latex", col.names = column_heads,
+             align = c("l", "r", "r", "r", "r"), booktabs = TRUE, linesep = "")
+```
+
+```{=latex}
+\par\vspace{2pt}\raggedright\fontsize{9.5}{11.5}\selectfont\noindent\textit{Note.} Each thread counted equally in the reply average. The sample included 196 replies from 42 r/vegan threads and 190 replies from 48 r/AntiVegan threads. Each text could receive multiple codes.\par
+\end{minipage}
+\end{table}
+```
+
+Practical questions arose in 10 of 50 r/vegan posts (20%) and 1 of 50 r/AntiVegan posts (2%). In r/vegan, one author questioned how difficult it was to eat vegan while traveling. Another described being called a hypocrite for using a prescribed acne treatment. They asked whether using it was consistent with veganism when they knew of no cruelty-free alternative.
+
+Some posts lacked context. One r/AntiVegan post dismissed an argument without identifying it. Table 3 counts all 50 posts per community, including 12 such posts in r/AntiVegan and two in r/vegan. Given this imbalance, I recalculated the percentages using only posts with identifiable issues. Practical questions remained more common in r/vegan (10/48, 20.8%) than in r/AntiVegan (1/38, 2.6%). Advocacy and criticism remained more common in r/AntiVegan (25/38, 65.8%) than in r/vegan (17/48, 35.4%).
+
+### Where do authors agree or disagree, and why?
+
+In one pair, both commenters opposed shaming others over food. The r/AntiVegan commenter valued friendships free of pressure to change. The r/vegan commenter felt that shaming people for eating a partly vegan diet would be counterproductive. A second pair disagreed about whether people can eat meat and respect animals. The r/AntiVegan commenter said meat eaters could still care about animal welfare. The r/vegan commenter saw using animals for one’s own purposes as incompatible with respect.
+
+## Discussion
+
+Sampling only r/AntiVegan would capture both communities’ concern with how to advocate for veganism or criticize others’ choices. It would give little indication, however, of how often r/vegan authors raised practical questions about living by those principles. Even within a shared topic, the choice of subreddit shapes which concerns researchers observe.
+
+The six pairs offer a glimpse of how individual authors can agree or disagree across communities. In one pair, both opposed dietary shaming, one out of concern for friendships and the other because shaming seemed unlikely to persuade. In another, the authors disagreed about eating meat because they understood respect for animals differently. The pairs were selected for addressing the same question, so their distribution cannot tell us how common either pattern is.
+
+These findings cover one year in two subreddits. Participation and moderation influence whose views appear. Equal samples give the communities equal weight despite their different sizes, and longer threads have more opportunities to contain a bigram. Comparing more pairs on the same questions in other communities would show whether these patterns recur. A second coder could independently code a common subset to identify interpretations that are difficult to reproduce.
+
+## AI Use Statement
+
+I used ChatGPT to help draft and edit the report, check grammar, revise the R code, and format the Quarto document. I used the OpenAI API for initial coding and text pairing. I manually checked every issue label in the formal sample and all six pairs against the original texts. In the separate 40-comment pilot, I spot-checked the labels.
+
+```{=latex}
+\clearpage
+```
+
+## References
+
+::: {#refs}
+<!-- Quarto inserts the cited references here. -->
+:::
+
+```{=latex}
+\clearpage
+```
+
+## Appendix {#sec-coding-records}
+
+### Coding Records and Analysis Files
+
+[GitHub repository for this project](https://github.com/zirudong-a11y/survmeth727-vegan-debate)
+
+*Issue codebook and sample.* The nine categories and their definitions are in `coding/issue_codebook.csv`. The identifiers for all 100 posts and 386 replies are in `results/sample_ids.csv`. The QMD chunks `sample-posts` and `sample-direct-replies` reproduce the draw from the archived threads.
+
+*Formal issue review.* In `formal_review.csv`, each `unit_id` links the source text, review status, codes, and question note to the sample. The chunk `attach-issue-codes` reads the 100 post decisions in `coding/post_labels.csv`. The chunk `recalculate-reply-rates` reproduces the thread averages in `results/reply_issues.csv` from the original worksheet.
+
+*Post percentages.* Percentages among posts with an identifiable issue are in `results/post_sensitivity.csv`.
+
+*Stance and argument pilot.* The pilot record lists 40 comment IDs and the stance labels I generated with GPT and spot-checked against the original comments.
+
+```{r stance-pilot-records}
+#| include: false
+# Saved GPT drafts from the 40-comment stance and argument pilot.
+stance_pilot <- read.csv(text = "subreddit,comment_id,stance,arguments
+antivegan,19rig76t92lpe,not_addressed,1
+antivegan,nmti3w4,not_addressed,2
+antivegan,nnxjflk,not_addressed,1
+antivegan,np9ewu2,not_addressed,0
+antivegan,nwiwi4h,not_addressed,1
+antivegan,o2799aq,not_addressed,1
+antivegan,o4iq3bg,support,4
+antivegan,o8k6zkq,not_addressed,1
+antivegan,ofum4s3,not_addressed,2
+antivegan,ojstu3h,not_addressed,1
+antivegan,olopv51,not_addressed,1
+antivegan,oqv054l,not_addressed,4
+antivegan,orxfqg0,oppose,2
+antivegan,ouk1aur,not_addressed,1
+antivegan,ovqu4tr,not_addressed,2
+antivegan,ozsszk2,not_addressed,1
+antivegan,p0bo290,not_addressed,2
+antivegan,p4g2ban,not_addressed,1
+antivegan,p81bf7i,not_addressed,1
+antivegan,phqs7fb,not_addressed,0
+vegan,19rh154lj69uo,not_addressed,1
+vegan,19rsckltaclz7,support,2
+vegan,nnppgok,not_addressed,2
+vegan,nsn31qk,not_addressed,1
+vegan,nsu3kwm,support,2
+vegan,nuc15ds,not_addressed,0
+vegan,nuk1nbg,not_addressed,1
+vegan,o40xtke,unclear,2
+vegan,o4spjns,not_addressed,1
+vegan,oasbmam,unclear,1
+vegan,offg5ax,not_addressed,1
+vegan,olk6ms5,not_addressed,1
+vegan,ot4aikw,not_addressed,1
+vegan,otclqdd,not_addressed,1
+vegan,oxd3sgk,not_addressed,1
+vegan,p0svccc,not_addressed,1
+vegan,p1zxglw,support,2
+vegan,pbb46iy,not_addressed,1
+vegan,pbzirx7,support,1
+vegan,pe7ca0g,unclear,3", colClasses = c("character", "character", "character", "integer"))
+```
+
+```{r recalculate-reply-rates}
+#| eval: false
+#| include: false
+# To reproduce the reply percentages, place the original formal_review.csv in coding/.
+formal_review <- read.csv("coding/formal_review.csv", colClasses = "character",
+                          na.strings = character())
+reply_units <- formal_review |>
+  filter(source_type == "reply") |>
+  select(subreddit, post_id, unit_id, review_status, issue_codes)
+categories <- read.csv("coding/issue_codebook.csv")$issue_code
+reply_labels <- reply_units |>
+  filter(review_status == "reviewed") |>
+  select(unit_id, issue_code = issue_codes) |>
+  separate_longer_delim(issue_code, delim = "|") |>
+  mutate(issue_code = trimws(issue_code)) |>
+  filter(issue_code %in% categories) |>
+  distinct() |>
+  mutate(present = TRUE)
+reply_rates <- crossing(select(reply_units, subreddit, post_id, unit_id), issue_code = categories) |>
+  left_join(reply_labels, by = c("unit_id", "issue_code")) |>
+  summarise(thread_share = mean(coalesce(present, FALSE)), .by = c(subreddit, post_id, issue_code)) |>
+  summarise(pct = 100 * mean(thread_share), .by = c(subreddit, issue_code))
+reply_rates
+```
+
+---
+# PDF typography
+header-includes: |
+  ```{=latex}
+  \usepackage{indentfirst,caption}
+  \makeatletter
+  \def\ps@report{\def\@oddhead{\hfill\normalfont\thepage}\let\@evenhead\@oddhead\def\@oddfoot{}\def\@evenfoot{}}
+  \renewcommand{\maketitle}{\thispagestyle{report}\begin{center}\linespread{1.20}\selectfont
+    {\fontsize{15}{18}\selectfont\bfseries\@title\par}\vspace{5pt}
+    {\normalsize\@author\par}
+    {\normalsize SURVMETH 727\par}
+    {\normalsize\@date\par}\end{center}}
+  \renewcommand{\section}{\@startsection{section}{1}{0pt}{10pt}{3pt}{\centering\normalfont\normalsize\bfseries}}
+  \renewcommand{\subsection}{\@startsection{subsection}{2}{0pt}{9pt}{2pt}{\centering\normalfont\normalsize\bfseries}}
+  \renewcommand{\subsubsection}{\@startsection{subsubsection}{3}{0pt}{6pt}{2pt}{\normalfont\normalsize\bfseries}}
+  \renewcommand{\paragraph}{\@startsection{paragraph}{4}{0.5in}{3pt}{-0.45em}{\normalfont\normalsize\itshape}}
+  \setlength{\intextsep}{8pt plus 2pt minus 2pt}
+  \setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+  \makeatother
+  \AtBeginDocument{\pagestyle{report}\clubpenalty=10000\widowpenalty=10000\raggedright\setlength{\parindent}{0.5in}\setlength{\parskip}{0pt}\linespread{1.62}\selectfont}
+  \captionsetup{labelfont=bf,textfont=it,labelsep=newline,justification=raggedright,slc=off,font={small,stretch=1},skip=3pt}
+  ```
+
+# Sources cited in the report
+references:
+  - id: arctic
+    type: webpage
+    author: [{literal: Arctic Shift}]
+    title: Reddit archive and API
+    accessed: {date-parts: [[2026, 12, 14]]}
+    URL: https://github.com/ArthurHeitmann/arctic_shift
+  - id: blei
+    type: article-journal
+    author: [{family: Blei, given: David M.}, {family: Ng, given: Andrew Y.}, {family: Jordan, given: Michael I.}]
+    issued: {date-parts: [[2003]]}
+    title: Latent Dirichlet allocation
+    container-title: Journal of Machine Learning Research
+    volume: 3
+    page: 993–1022
+    URL: https://www.jmlr.org/papers/v3/blei03a.html
+  - id: bruggemann
+    type: article-journal
+    author: [{family: Brüggemann, given: Michael}, {family: Meyer, given: Hendrik}]
+    issued: {date-parts: [[2023]]}
+    title: "When debates break apart: Discursive polarization as a multi-dimensional divergence emerging in and through communication"
+    container-title: Communication Theory
+    volume: 33
+    issue: 2–3
+    page: 132–142
+    DOI: 10.1093/ct/qtad012
+  - id: grimmer
+    type: article-journal
+    author: [{family: Grimmer, given: Justin}, {family: Stewart, given: Brandon M.}]
+    issued: {date-parts: [[2013]]}
+    title: "Text as data: The promise and pitfalls of automatic content analysis methods for political texts"
+    container-title: Political Analysis
+    volume: 21
+    issue: 3
+    page: 267–297
+    DOI: 10.1093/pan/mps028
+  - id: misra
+    type: paper-conference
+    author: [{family: Misra, given: Amita}, {family: Ecker, given: Brian}, {family: Walker, given: Marilyn A.}]
+    issued: {date-parts: [[2016]]}
+    title: Measuring the similarity of sentential arguments in dialogue
+    container-title: Proceedings of the 17th Annual Meeting of the Special Interest Group on Discourse and Dialogue
+    page: 276–287
+    publisher: Association for Computational Linguistics
+    DOI: 10.18653/v1/W16-3636
+  - id: nelson
+    type: article-journal
+    author: [{family: Nelson, given: Laura K.}]
+    issued: {date-parts: [[2020]]}
+    title: "Computational grounded theory: A methodological framework"
+    container-title: Sociological Methods & Research
+    volume: 49
+    issue: 1
+    page: 3–42
+    DOI: 10.1177/0049124117729703
+  - id: sievert
+    type: paper-conference
+    author: [{family: Sievert, given: Carson}, {family: Shirley, given: Kenneth E.}]
+    issued: {date-parts: [[2014]]}
+    title: "LDAvis: A method for visualizing and interpreting topics"
+    container-title: Proceedings of the Workshop on Interactive Language Learning, Visualization, and Interfaces
+    page: 63–70
+    publisher: Association for Computational Linguistics
+    DOI: 10.3115/v1/W14-3110
+  - id: tufekci
+    type: article-journal
+    author: [{family: Tufekci, given: Zeynep}]
+    issued: {date-parts: [[2014]]}
+    title: "Big questions for social media big data: Representativeness, validity and other methodological pitfalls"
+    container-title: Proceedings of the International AAAI Conference on Web and Social Media
+    volume: 8
+    issue: 1
+    page: 505–514
+    DOI: 10.1609/icwsm.v8i1.14517
+---

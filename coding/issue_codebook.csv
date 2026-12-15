@@ -1,0 +1,10 @@
+topic,issue_code,issue_label,definition
+3,vegan_identity,Who counts as vegan,"Whether a behavior is consistent with being vegan, or who can call themselves vegan."
+3,ethical_obligation,Ethical obligations and exceptions,Whether people should buy or consume animal products and when exceptions are justified.
+3,practical_options,Practical options,"The availability of alternatives in situations such as travel, work, or living on a budget."
+3,advocacy,Advocacy and criticism,"Appropriate ways to advocate, criticize, or judge the choices of relatives, strangers, or other participants."
+3,animal_treatment,Treatment of animals,"Specific practices for raising, using, harming, or protecting animals and the moral reasons given."
+3,veganism_scope,Ethical scope of veganism,"Which groups, harms, or rights veganism should address and whether it extends to other causes such as feminism."
+3,human_animal_comparison,Human–animal comparisons,How humans and other animals are compared and whether their similarities or differences affect a moral judgment.
+3,food_policy,Food and animal industry policy,"Whether and how governments should intervene in diets or animal-product industries through law, subsidies, or regulation."
+3,other_ethics,Other animal ethics issues,An animal ethics question outside the other categories. Record the specific question in question_note.
